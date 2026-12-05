@@ -6,6 +6,8 @@ A small Cantonese learning app that runs in the browser on phone and laptop.
 
 Built around one goal: holding everyday conversations with family within a year.
 
+- **Daily drill:** one guided 5, 10 or 20 minute session toward your goal: a tone warm-up, due reviews plus new words from your goal's topics, then saying sentences out loud and shadowing. Tracks a goal progress bar against your timeline, your streak, and a 4-week drill calendar.
+- **Your goal:** pick a focus (family conversations, talking with your kids, eating out, or everything), a timeline (6 to 24 months) and daily minutes. The plan's stages stretch to fit.
 - **Today's plan:** each day shows flashcards, one speaking practice, and an optional character drill, plus where you are in a 12-month plan.
 - **Speak:** six role-play conversations (meeting relatives, dinner, kids, phone call, yum cha, small talk) and 18 sentence patterns, with self-recording to compare against the audio.
 - **Characters:** an optional daily drill of 150 common characters, each linked to words you're learning.
