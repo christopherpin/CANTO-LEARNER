@@ -21,7 +21,9 @@
       settings: { ...DEFAULT_SETTINGS },
       cards: {},
       decks: {},            // deckId -> enabled (overrides default)
-      daily: { day: 0, newCount: 0, reviewCount: 0, newChars: 0, speakDone: false, speakPick: "" },
+      daily: { day: 0, newCount: 0, reviewCount: 0, newChars: 0, speakDone: false, speakPick: "", drillDone: false },
+      goal: { focus: "family", months: 12, minutes: 10, set: false },
+      drillLog: {},         // day number -> { cards, news, secs, rounds }
       streak: { last: 0, count: 0 },
       toneQuiz: { right: 0, total: 0 },
       practised: {},        // pattern/dialogue id -> times practised
@@ -35,7 +37,7 @@
       if (!raw) return freshState();
       const s = JSON.parse(raw);
       const base = freshState();
-      return { ...base, ...s, settings: { ...base.settings, ...(s.settings || {}) } };
+      return { ...base, ...s, settings: { ...base.settings, ...(s.settings || {}) }, goal: { ...base.goal, ...(s.goal || {}) } };
     } catch (e) {
       return freshState();
     }
@@ -194,7 +196,15 @@
     }
     const left = Math.max(0, state.settings.newPerDay - state.daily.newCount);
     // Take new words from each switched-on list in turn, so a day mixes topics.
-    const lists = ALL_DECKS.filter(deckEnabled).map((d) => d.items.filter((c) => !state.cards[c.id]));
+    // Lists that match your goal come first and get two picks per round.
+    const focusIds = (FOCI[state.goal.focus] || FOCI.all).decks;
+    const enabled = ALL_DECKS.filter(deckEnabled);
+    const ordered = [...focusIds.map((id) => DECK_BY_ID[id]).filter((d) => d && deckEnabled(d)), ...enabled.filter((d) => !focusIds.includes(d.id))];
+    const lists = ordered.flatMap((d) => {
+      const l = d.items.filter((c) => !state.cards[c.id]);
+      if (!focusIds.includes(d.id)) return [l];
+      return [l.filter((_, i) => i % 2 === 0), l.filter((_, i) => i % 2 === 1)];
+    });
     const pool = [];
     for (let i = 0; pool.length < left && lists.some((l) => i < l.length); i++) {
       lists.forEach((l) => { if (i < l.length && pool.length < left) pool.push(l[i]); });
@@ -283,7 +293,9 @@
 
   // ----- Plan helpers -----
   function weekNumber() { return Math.floor((today() - state.start) / 7) + 1; }
-  function monthNumber() { return Math.min(12, Math.floor((today() - state.start) / 30.4) + 1); }
+  function totalWeeks() { return Math.round(state.goal.months * 52 / 12); }
+  // The 12-stage plan stretches or shrinks to fit the goal's timeline.
+  function monthNumber() { return Math.min(12, Math.floor((today() - state.start) / (state.goal.months * 30.4 / 12)) + 1); }
   function currentStage() {
     const m = monthNumber();
     return window.PLAN.find((p) => m >= p.from && m <= p.to) || window.PLAN[window.PLAN.length - 1];
@@ -306,8 +318,9 @@
     let it = SPEAK_ITEMS.find((x) => x.id === state.daily.speakPick);
     if (!it) {
       // The first item practised the fewest times, in course order.
-      const min = Math.min(...SPEAK_ITEMS.map((x) => state.practised[x.id] || 0));
-      it = SPEAK_ITEMS.find((x) => (state.practised[x.id] || 0) === min);
+      const items = goalSpeakItems();
+      const min = Math.min(...items.map((x) => state.practised[x.id] || 0));
+      it = items.find((x) => (state.practised[x.id] || 0) === min);
       state.daily.speakPick = it.id;
       save();
     }
@@ -349,14 +362,15 @@
         ? `<h1><span class="hanzi">早晨！</span> <span class="small">${jp("zou2 san4")} <span class="muted">good morning</span></span></h1>`
         : `<h1><span class="hanzi">你好！</span> <span class="small">${jp("nei5 hou2")} <span class="muted">hello</span></span></h1>`}
       ${voiceNotice()}
+      ${drillCardHtml()}
       <a class="card stage-card" href="#plan">
-        <div class="muted small">Week ${weekNumber()} of 52 · Month ${monthNumber()}</div>
+        <div class="muted small">Week ${weekNumber()} of ${totalWeeks()} · Stage month ${monthNumber()} of 12</div>
         <b>${esc(stage.title)}</b>
         <div class="small">${esc(stage.goal)}</div>
         <div class="small" style="color:var(--accent);margin-top:4px">See the year plan ›</div>
       </a>
       <div class="card">
-        <h2 style="margin-top:0">Today</h2>
+        <h2 style="margin-top:0">Or one at a time</h2>
         ${task(wordsDone, 1, "Flashcards", wordsDone ? "All done for today" : `${due} review${due === 1 ? "" : "s"} + ${fresh} new`, "#study", "Start")}
         ${task(speakDone, 2, "Speaking practice", esc(sp.title), sp.type === "dialog" ? "#dialog/" + sp.id : "#pattern/" + sp.id, "Start")}
         ${charsOn ? task(charsDone, 3, "Characters <span class='muted small'>(bonus)</span>", charsDone ? "All done for today" : `${chars} card${chars === 1 ? "" : "s"}`, "#chars", "Start") : ""}
@@ -378,12 +392,31 @@
     `, "home");
   }
 
+  function drillCardHtml() {
+    const g = goalProgress();
+    const done = state.daily.drillDone;
+    const t = today();
+    const week = Array.from({ length: 7 }, (_, k) => t - 6 + k).map((d) =>
+      `<span class="${state.drillLog[d] ? "on" : ""}${d === t ? " today" : ""}" title="${new Date(d * 86400000).toLocaleDateString(undefined, { timeZone: "UTC", weekday: "long" })}"></span>`).join("");
+    return `<div class="card drill-card">
+      <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">
+        <span class="muted small">Goal: <b>${esc(focus().name)}</b> in ${state.goal.months} months</span>
+        <a class="small" href="#goal">${state.goal.set ? "Edit" : "Set your goal"}</a>
+      </div>
+      ${goalBar(g)}
+      <div class="small"><b>${g.pct}%</b> there · ${paceText(g)} · ${g.daysLeft} days left</div>
+      <a class="btn${done ? "" : " primary"} block" href="#drill" style="margin-top:12px">${done ? "✓ Drill done today · go again" : `▶ Start today's drill <span class="small">(~${state.goal.minutes} min)</span>`}</a>
+      <div class="week">${week}<span class="muted small">${currentStreak()}-day streak</span></div>
+    </div>`;
+  }
+
   function planView() {
     const cur = currentStage();
     render(`
       <p><a href="#home">‹ Home</a></p>
       <h1>Your year plan</h1>
-      <p>Goal: hold everyday conversations with family in 12 months. You're in <b>week ${weekNumber()}</b>.</p>
+      <p>Goal: ${esc(focus().name.toLowerCase())}, everyday conversation in ${state.goal.months} months. You're in <b>week ${weekNumber()} of ${totalWeeks()}</b>.
+        ${state.goal.months !== 12 ? `<span class="muted small">The months below are stretched to fit your ${state.goal.months}-month timeline.</span>` : ""} <a href="#goal">Change goal</a></p>
       <div class="notice">The app gives you the sounds, words and sentence patterns. Conversation comes from talking to real people,
         so each stage also has things to do away from the app. Those matter most.</div>
       ${window.PLAN.map((p) => `
@@ -568,9 +601,14 @@
   // ----- Study session -----
   let session = null;
 
-  function startSession(practice, kind) {
+  function startSession(practice, kind, opts = {}) {
     rollDaily();
     let reviews = shuffle(dueCards(kind).map((c) => c.id));
+    // Most overdue first when capped, so nothing waits too long.
+    if (opts.reviewCap && reviews.length > opts.reviewCap) {
+      reviews = reviews.sort((a, b) => state.cards[a].due - state.cards[b].due).slice(0, opts.reviewCap);
+      shuffle(reviews);
+    }
     let news = newCardsAvailable(kind).map((c) => c.id);
     if (practice && !reviews.length && !news.length) {
       // Extra practice: a few random cards already started.
@@ -580,7 +618,7 @@
     const queue = [...reviews];
     const step = news.length ? Math.max(1, Math.floor(queue.length / news.length)) : 1;
     news.forEach((id, i) => queue.splice(Math.min(queue.length, i * (step + 1)), 0, id));
-    session = { kind, queue, i: 0, done: 0, total: queue.length, again: 0, practice: !!practice, revealed: false, mode: null };
+    session = { kind, queue, i: 0, done: 0, total: queue.length, again: 0, practice: !!practice, revealed: false, mode: null, drill: !!opts.drill };
   }
 
   function pickMode(id) {
@@ -598,7 +636,7 @@
   }
 
   function studyView(practice, kind = "words") {
-    if (!session || session.kind !== kind || session.i >= session.queue.length || practice) startSession(practice, kind);
+    if (!session || session.drill || session.kind !== kind || session.i >= session.queue.length || practice) startSession(practice, kind);
     const tab = kind === "chars" ? "chars" : "study";
     if (!session.queue.length) {
       const charsOff = kind === "chars" && !state.settings.charsPerDay;
@@ -677,8 +715,8 @@
 
     render(`
       <div style="display:flex;justify-content:space-between;align-items:center">
-        <span class="muted small">${remaining} left${session.practice ? " · practice" : ""}</span>
-        <a href="#home" class="small">End</a>
+        <span class="muted small">${session.drill ? "Daily drill · step 2 of 3 · " : ""}${remaining} left${session.practice ? " · practice" : ""}</span>
+        ${session.drill ? `<a href="#" class="small" id="drill-skip">Skip to speaking ›</a>` : `<a href="#home" class="small">End</a>`}
       </div>
       <div class="progress"><div style="width:${pct}%"></div></div>
       <div class="card flash" id="flash">
@@ -688,12 +726,14 @@
       </div>
       ${controls}
       <p class="kbd-hint muted small">Space: show · 1–4: grade · P: play</p>
-    `, session.kind === "chars" ? "chars" : "study");
+    `, session.drill ? "home" : session.kind === "chars" ? "chars" : "study");
 
     const reveal = () => { if (!session.revealed) { session.revealed = true; drawCard(); } };
     $("#flash").addEventListener("click", (e) => { if (!e.target.closest("[data-say]")) reveal(); });
     const rb = $("#reveal");
     if (rb) rb.addEventListener("click", reveal);
+    const sk = $("#drill-skip");
+    if (sk) sk.addEventListener("click", (e) => { e.preventDefault(); drillAfterCards(); });
     $$("[data-grade]").forEach((b) => b.addEventListener("click", () => grade(+b.dataset.grade)));
 
     keyHandler = (e) => {
@@ -716,6 +756,7 @@
     if (!rec && session.kind === "chars") state.daily.newChars += 1;
     else if (!rec) state.daily.newCount += 1;
     else state.daily.reviewCount += 1;
+    if (session.drill && drill) { drill.cards += 1; if (!rec) drill.news += 1; }
     const { rec: next, requeue } = nextReview(rec, g);
     state.cards[id] = next;
     if (g === 0) session.again += 1;
@@ -727,7 +768,7 @@
     session.i += 1;
     bumpStreak();
     save();
-    if (session.i >= session.queue.length) summaryView();
+    if (session.i >= session.queue.length) { if (session.drill) drillAfterCards(); else summaryView(); }
     else { session.revealed = false; session.mode = pickMode(session.queue[session.i]); drawCard(); }
   }
 
@@ -957,7 +998,9 @@
     render(`
       <h1>More</h1>
       <div class="card menu">
-        <a href="#plan"><span>Your year plan</span><span>›</span></a>
+        <a href="#goal"><span>Your goal</span><span>›</span></a>
+        <a href="#drill"><span>Daily drill</span><span>›</span></a>
+        <a href="#plan"><span>Your plan</span><span>›</span></a>
         <a href="#tones"><span>The six tones</span><span>›</span></a>
         <a href="#phrases"><span>Phrase book</span><span>›</span></a>
         <a href="#decks"><span>Word lists</span><span>›</span></a>
@@ -981,6 +1024,15 @@
         <li><b>Easy</b>: too easy. The gap grows faster.</li>
       </ul>
       <p>Fifteen minutes a day beats an hour once a week.</p>
+      <h2>The daily drill</h2>
+      <p>One guided session, sized by <a href="#goal">your goal</a> (5, 10 or 20 minutes):</p>
+      <ol>
+        <li><b>Ear warm-up:</b> a few tone questions. Tones change meaning in Cantonese, so the drill trains your ear every day.</li>
+        <li><b>Flashcards:</b> reviews that are due first (the most overdue if there are many), then new words. New words come from the lists that match your goal first.</li>
+        <li><b>Speak:</b> see an English sentence, say the Cantonese out loud, check it, then shadow the audio. Recalling and saying it is what builds speaking.</li>
+      </ol>
+      <p>The goal bar counts words you know well and conversations or patterns you've practised at least twice. The thin line shows where an even pace would put you.
+        Each drill ends with one thing to do off the app, because real conversation is what gets you to the goal.</p>
       <h2>Study modes</h2>
       <p>By default, new words show Cantonese first so you can recognise them. Once you've seen a word a couple of times,
         most cards switch to English first: say the Cantonese <b>out loud</b> before you reveal. That's the habit that gets you talking.
@@ -1089,7 +1141,7 @@
       try {
         const data = JSON.parse(decodeURIComponent(escape(atob(code))));
         if (!data || data.v !== 1 || typeof data.cards !== "object") throw new Error("bad");
-        state = { ...freshState(), ...data, settings: { ...DEFAULT_SETTINGS, ...data.settings } };
+        state = { ...freshState(), ...data, settings: { ...DEFAULT_SETTINGS, ...data.settings }, goal: { ...freshState().goal, ...(data.goal || {}) } };
         session = null; save(); refreshVoices();
         toast("Progress imported");
         settingsView();
@@ -1104,6 +1156,320 @@
     });
   }
 
+  // ---------- Goal ----------
+  // A goal is a focus (which topics come first), a timeline, and how long you can practise a day.
+  const FOCI = {
+    family: { name: "Family conversations", blurb: "Chat with relatives at gatherings, meals and on the phone.",
+      decks: ["family", "ph-family", "ph-meet", "home", "feel"], dialogs: ["d-meet", "d-dinner", "d-phone", "d-weekend"] },
+    kids: { name: "Talking with my kids", blurb: "Everyday Cantonese at home: mornings, play, food, bedtime.",
+      decks: ["ph-kids", "home", "feel", "colour"], dialogs: ["d-morning", "d-weekend", "d-dinner"] },
+    food: { name: "Eating out and getting around", blurb: "Yum cha, restaurants, shops, numbers and prices.",
+      decks: ["food", "ph-eat", "ph-shop", "num"], dialogs: ["d-yumcha", "d-dinner", "d-phone"] },
+    all: { name: "A bit of everything", blurb: "A balanced mix of every topic in the course.", decks: [], dialogs: [] },
+  };
+  // Daily drill size for each time budget.
+  const BUDGETS = {
+    5: { news: 5, reviews: 20, ear: 2, speak: 2 },
+    10: { news: 8, reviews: 40, ear: 3, speak: 3 },
+    20: { news: 15, reviews: 80, ear: 5, speak: 5 },
+  };
+  function focus() { return FOCI[state.goal.focus] || FOCI.all; }
+  function budget() { return BUDGETS[state.goal.minutes] || BUDGETS[10]; }
+
+  // What "reaching the goal" covers: all core vocabulary, the sentence patterns,
+  // the phrase lists for your focus, and the conversations for your focus.
+  function goalCards() {
+    const ids = focus().decks;
+    return CARDS.filter((c) => {
+      const d = DECK_BY_ID[c.deck];
+      return d.kind === "vocab" || d.id === "patterns" || ids.includes(d.id);
+    });
+  }
+  function goalSpeakItems() {
+    const f = focus();
+    return SPEAK_ITEMS.filter((x) => x.type === "pattern" || !f.dialogs.length || f.dialogs.includes(x.id));
+  }
+  function goalProgress() {
+    const cards = goalCards();
+    let known = 0, learning = 0;
+    cards.forEach((c) => { const st = cardStatus(c.id); if (st === "known") known++; else if (st === "learning") learning++; });
+    const sp = goalSpeakItems();
+    const spDone = sp.filter((x) => (state.practised[x.id] || 0) >= 2).length;
+    // Words count for 70%, speaking for 30%. A word you're still learning counts a little.
+    const pct = Math.round(100 * (0.7 * (known + learning * 0.3) / cards.length + 0.3 * spDone / sp.length));
+    const elapsed = Math.max(0, today() - state.start);
+    const span = state.goal.months * 30.4;
+    return {
+      pct, known, learning, total: cards.length, spDone, spTotal: sp.length,
+      expected: Math.min(100, Math.round((100 * elapsed) / span)),
+      daysLeft: Math.max(0, Math.round(span - elapsed)),
+    };
+  }
+  function paceText(g) {
+    const diff = g.pct - g.expected;
+    if (g.expected < 3) return "Just getting started";
+    if (diff >= 3) return "Ahead of pace";
+    if (diff >= -5) return "On pace";
+    return `About ${-diff}% behind pace`;
+  }
+
+  function goalBar(g) {
+    return `<div class="goalbar" role="img" aria-label="${g.pct}% of the way to your goal">
+      <div class="fill" style="width:${g.pct}%"></div>
+      <div class="pace" style="left:${g.expected}%" title="Where you'd be at an even pace"></div>
+    </div>`;
+  }
+
+  function goalView() {
+    const gl = state.goal;
+    const opt = (name, val, cur, title, sub) => `
+      <label class="opt${val == cur ? " on" : ""}">
+        <input type="radio" name="${name}" value="${val}" ${val == cur ? "checked" : ""}>
+        <span><b>${title}</b>${sub ? `<span class="muted small">${sub}</span>` : ""}</span>
+      </label>`;
+    render(`
+      <p><a href="#home">‹ Home</a></p>
+      <h1>Your goal</h1>
+      <p class="muted">The daily drill uses this to choose what to teach first and how much to do each day.</p>
+      <h2>What do you want to be able to do?</h2>
+      <div class="opts">${Object.entries(FOCI).map(([k, f]) => opt("focus", k, gl.focus, f.name, f.blurb)).join("")}</div>
+      <h2>By when?</h2>
+      <div class="opts row">${[6, 12, 18, 24].map((m) => opt("months", m, gl.months, m + " months")).join("")}</div>
+      <p class="muted small">Counted from the day you started (${new Date(state.start * 86400000).toLocaleDateString(undefined, { timeZone: "UTC" })}). The year plan's stages stretch to fit.</p>
+      <h2>Time a day</h2>
+      <div class="opts row">${Object.entries(BUDGETS).map(([m, b]) => opt("minutes", m, gl.minutes, m + " min", `${b.news} new words`)).join("")}</div>
+      <button class="btn primary block" id="save-goal" style="margin-top:20px">Save goal</button>
+    `, "home");
+    $$(".opt input").forEach((r) => r.addEventListener("change", () => {
+      $$(`input[name="${r.name}"]`).forEach((x) => x.closest(".opt").classList.toggle("on", x.checked));
+    }));
+    $("#save-goal").addEventListener("click", () => {
+      const val = (n) => $(`input[name="${n}"]:checked`).value;
+      state.goal = { focus: val("focus"), months: +val("months"), minutes: +val("minutes"), set: true };
+      state.settings.newPerDay = budget().news;
+      focus().decks.forEach((id) => { state.decks[id] = true; }); // make sure goal lists are in the flashcards
+      state.daily.speakPick = state.daily.speakDone ? state.daily.speakPick : "";
+      session = null; drill = null;
+      save();
+      toast("Goal saved");
+      location.hash = "#home";
+    });
+  }
+
+  // ---------- Daily drill ----------
+  // One guided session: ear warm-up (tones), spaced-repetition reviews plus new goal words,
+  // then saying sentences out loud from today's speaking item.
+  let drill = null;
+
+  function drillView() {
+    rollDaily();
+    if (drill && (drill.day !== today() || drill.logged)) drill = null;
+    if (!drill) return drillIntro();
+    if (drill.step === "ear") return drillEar();
+    if (drill.step === "cards") return drillCards();
+    if (drill.step === "speak") return drillSpeak();
+    return drillDone();
+  }
+
+  function drillIntro() {
+    const b = budget();
+    const due = dueCards().length;
+    const reviews = Math.min(due, b.reviews);
+    const fresh = newCardsAvailable().length;
+    const sp = todaysSpeak();
+    const again = state.daily.drillDone;
+    const step = (n, title, sub) => `<div class="task"><span class="check">${n}</span><div class="main"><b>${title}</b><div class="muted small">${sub}</div></div></div>`;
+    render(`
+      <p><a href="#home">‹ Home</a></p>
+      <h1>Daily drill</h1>
+      <p class="muted">About ${state.goal.minutes} minutes toward <b>${esc(focus().name.toLowerCase())}</b>. Say everything out loud.</p>
+      <div class="card">
+        ${step(1, "Ear warm-up", cantoVoice ? `${b.ear} tone questions` : "Skipped: needs a Cantonese voice")}
+        ${step(2, "Flashcards", `${reviews} review${reviews === 1 ? "" : "s"}${due > reviews ? ` (most overdue of ${due})` : ""} + ${fresh} new${again && !fresh ? " (today's new words are done)" : ""}`)}
+        ${step(3, "Speak", `${b.speak} sentences from <i>${esc(sp.title)}</i>`)}
+      </div>
+      <button class="btn primary block" id="go">${again ? "Do another round" : "Start"}</button>
+      <p class="muted small" style="margin-top:12px">Drill size comes from <a href="#goal">your goal</a>.</p>
+    `, "home");
+    $("#go").addEventListener("click", () => {
+      drill = { day: today(), step: cantoVoice ? "ear" : "cards", t0: Date.now(), ear: { i: 0, right: 0, q: null }, cards: 0, news: 0, sp: { i: 0, shown: false } };
+      drillView();
+    });
+  }
+
+  function drillHead(n, title) {
+    return `<div style="display:flex;justify-content:space-between;align-items:center">
+        <span class="muted small">Daily drill · step ${n} of 3 · ${title}</span><a href="#home" class="small">Pause</a></div>`;
+  }
+
+  function drillEar() {
+    const b = budget();
+    const e = drill.ear;
+    if (e.i >= b.ear) { drill.step = "cards"; return drillView(); }
+    if (!e.q) {
+      const set = window.TONE_SETS[Math.floor(Math.random() * window.TONE_SETS.length)];
+      e.q = { set, idx: Math.floor(Math.random() * 6), picked: 0 };
+    }
+    const q = e.q;
+    const [h, j, en] = q.set.items[q.idx];
+    const right = q.idx + 1;
+    render(`
+      ${drillHead(1, "Ear warm-up")}
+      <div class="progress"><div style="width:${Math.round((e.i / b.ear) * 100)}%"></div></div>
+      <div class="card flash">
+        <div class="deck-tag">Tone ${e.i + 1} of ${b.ear}</div>
+        <button class="btn" id="eplay" style="font-size:1.4rem;min-width:120px">🔊 Listen</button>
+        <div class="muted small">Which tone is it?</div>
+        ${q.picked ? `<div><span class="hanzi big">${esc(h)}</span><div class="jp-line">${jp(j)}</div><div class="en">${esc(en)}</div></div>` : ""}
+      </div>
+      <div class="quiz-choices">${[1, 2, 3, 4, 5, 6].map((n) => `<button class="btn${q.picked && n === right ? " right" : ""}${q.picked === n && n !== right ? " wrong" : ""}" data-tone="${n}">${n}</button>`).join("")}</div>
+      ${q.picked ? `<p class="small">${q.picked === right ? "Correct!" : `Not quite: it's tone ${right}.`}</p>
+        <button class="btn primary block" id="enext">Next</button>` : ""}
+    `, "home");
+    const play = () => speak(h);
+    $("#eplay").addEventListener("click", play);
+    if (!q.picked) setTimeout(play, 150);
+    $$("[data-tone]").forEach((btn) => btn.addEventListener("click", () => {
+      if (q.picked) return;
+      q.picked = +btn.dataset.tone;
+      state.toneQuiz.total += 1;
+      if (q.picked === right) { state.toneQuiz.right += 1; e.right += 1; }
+      save();
+      drillEar();
+    }));
+    const nx = $("#enext");
+    if (nx) nx.addEventListener("click", () => { e.i += 1; e.q = null; drillEar(); });
+    keyHandler = (ev) => {
+      if (/^[1-6]$/.test(ev.key) && !q.picked) $(`[data-tone="${ev.key}"]`).click();
+      else if ((ev.key === "Enter" || ev.key === " ") && nx) { ev.preventDefault(); nx.click(); }
+      else if (ev.key.toLowerCase() === "p") play();
+    };
+  }
+
+  function drillCards() {
+    if (!session || !session.drill || session.i >= session.queue.length) {
+      startSession(false, "words", { drill: true, reviewCap: budget().reviews });
+      if (!session.queue.length) return drillAfterCards();
+    }
+    session.revealed = false;
+    session.mode = pickMode(session.queue[session.i]);
+    drawCard();
+  }
+
+  function drillAfterCards() {
+    session = null;
+    if (!drill) { location.hash = "#home"; return; }
+    drill.step = "speak";
+    drillView();
+  }
+
+  // Sentences to say for today's speaking item: pattern examples, or your lines in a conversation.
+  function drillSentences(it) {
+    if (it.type === "pattern") return window.PATTERNS.find((p) => p.id === it.id).examples;
+    return window.DIALOGUES.find((d) => d.id === it.id).lines.filter((l) => l[0] === "you").map((l) => l.slice(1));
+  }
+
+  function drillSpeak() {
+    const it = todaysSpeak();
+    const all = drillSentences(it);
+    // Rotate through the item's sentences across days so repeats aren't identical.
+    const n = Math.min(budget().speak, all.length);
+    const off = ((state.practised[it.id] || 0) * n) % all.length;
+    const lines = Array.from({ length: n }, (_, k) => all[(off + k) % all.length]);
+    const sp = drill.sp;
+    if (sp.i >= lines.length) {
+      state.practised[it.id] = (state.practised[it.id] || 0) + 1;
+      state.daily.speakDone = true;
+      drill.step = "done";
+      return drillView();
+    }
+    const [h, j, en] = lines[sp.i];
+    const href = it.type === "dialog" ? "#dialog/" + it.id : "#pattern/" + it.id;
+    render(`
+      ${drillHead(3, "Speak")}
+      <div class="progress"><div style="width:${Math.round((sp.i / lines.length) * 100)}%"></div></div>
+      <div class="card flash">
+        <div class="deck-tag">${esc(it.title)} · ${sp.i + 1} of ${lines.length}</div>
+        <div class="prompt-en">${esc(en)}</div>
+        ${sp.shown
+          ? `<div class="big hanzi">${esc(h)}</div><div class="jp-line">${jp(j)}</div><div>${playBtn(h)}</div>
+             <div class="notice small" style="text-align:left"><b>Shadow it:</b> play it again and speak along with the audio, matching the melody. Do it twice.</div>`
+          : `<div class="muted small">Say it in Cantonese, out loud, before you check</div>`}
+      </div>
+      ${sp.shown
+        ? `<button class="btn primary block" id="snext">${sp.i + 1 < lines.length ? "Next sentence" : "Finish"}</button>`
+        : `<button class="btn primary block" id="scheck">Check</button>`}
+      <p class="muted small" style="margin-top:12px">Want the full lesson? <a href="${href}">Open ${esc(it.title)}</a>.</p>
+    `, "home");
+    const ck = $("#scheck");
+    if (ck) ck.addEventListener("click", () => { sp.shown = true; drillSpeak(); speak(h); });
+    const nx = $("#snext");
+    if (nx) nx.addEventListener("click", () => { sp.i += 1; sp.shown = false; drillSpeak(); });
+    keyHandler = (ev) => {
+      if (ev.key === " " || ev.key === "Enter") { ev.preventDefault(); (ck || nx).click(); }
+      else if (ev.key.toLowerCase() === "p" && sp.shown) speak(h);
+    };
+  }
+
+  function drillDone() {
+    if (!drill.logged) {
+      const t = today();
+      const secs = Math.round((Date.now() - drill.t0) / 1000);
+      const prev = state.drillLog[t] || { cards: 0, news: 0, secs: 0, rounds: 0 };
+      state.drillLog[t] = { cards: prev.cards + drill.cards, news: prev.news + drill.news, secs: prev.secs + secs, rounds: prev.rounds + 1 };
+      // Keep about a year of history.
+      Object.keys(state.drillLog).forEach((d) => { if (+d < t - 400) delete state.drillLog[d]; });
+      state.daily.drillDone = true;
+      bumpStreak();
+      save();
+      drill.logged = true;
+      drill.secs = secs;
+    }
+    const g = goalProgress();
+    const stage = currentStage();
+    const life = stage.life[today() % stage.life.length];
+    const mins = Math.max(1, Math.round(drill.secs / 60));
+    render(`
+      <div class="empty card">
+        <div class="big">做得好！</div>
+        <p>${jp("zou6 dak1 hou2!")} Today's drill is done.</p>
+        <p>${drill.cards} card${drill.cards === 1 ? "" : "s"} (${drill.news} new)${drill.ear.i ? ` · ${drill.ear.right}/${drill.ear.i} tones` : ""} · ${mins} min ·
+          <b>${currentStreak()}</b>-day streak</p>
+      </div>
+      <div class="card">
+        <div class="muted small">Your goal · ${esc(focus().name)} in ${state.goal.months} months</div>
+        ${goalBar(g)}
+        <div class="small"><b>${g.pct}%</b> there · ${paceText(g)}</div>
+      </div>
+      ${calendarHtml()}
+      <div class="notice"><b>Now off the app:</b> ${esc(life)}</div>
+      <div class="btn-row" style="justify-content:center">
+        <a class="btn primary" href="#home">Done</a>
+        <a class="btn" href="#practice">Extra flashcards</a>
+      </div>
+    `, "home");
+  }
+
+  // Last four weeks of drills, oldest first, Monday-aligned.
+  function calendarHtml() {
+    const t = today();
+    const dow = (d) => (new Date(d * 86400000).getUTCDay() + 6) % 7; // 0 = Monday
+    const start = t - 21 - dow(t);
+    const cells = [];
+    for (let d = start; d <= t; d++) {
+      const log = state.drillLog[d];
+      const title = new Date(d * 86400000).toLocaleDateString(undefined, { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" }) +
+        (log ? `: ${log.cards} cards, ${Math.max(1, Math.round(log.secs / 60))} min` : "");
+      cells.push(`<span class="${log ? "on" : ""}${d === t ? " today" : ""}" title="${esc(title)}"></span>`);
+    }
+    const days = Object.keys(state.drillLog).filter((d) => +d >= t - 27).length;
+    return `<div class="card">
+      <div style="display:flex;justify-content:space-between"><b>Last 4 weeks</b><span class="muted small">${days} drill day${days === 1 ? "" : "s"}</span></div>
+      <div class="cal">${["M", "T", "W", "T", "F", "S", "S"].map((x) => `<i>${x}</i>`).join("")}${cells.join("")}</div>
+    </div>`;
+  }
+
+
   // ---------- Router ----------
   function route() {
     const h = location.hash.replace(/^#/, "") || "home";
@@ -1117,6 +1483,8 @@
       case "pattern": return patternView(arg);
       case "dialog": return dialogView(arg);
       case "plan": return planView();
+      case "drill": return drillView();
+      case "goal": return goalView();
       case "tones": return tonesView();
       case "phrases": return phrasesView();
       case "decks": return decksView();

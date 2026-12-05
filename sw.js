@@ -1,5 +1,5 @@
 // Offline support: serve from cache, refresh the cache in the background.
-const CACHE = "canto-v2";
+const CACHE = "canto-v3";
 const FILES = ["./", "index.html", "css/style.css", "js/data.js", "js/speak-data.js", "js/app.js", "manifest.webmanifest", "icons/icon.svg", "icons/icon-192.png"];
 
 self.addEventListener("install", (e) => {

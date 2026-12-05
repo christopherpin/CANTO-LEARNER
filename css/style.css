@@ -268,3 +268,23 @@ input[type=range] { accent-color: var(--accent); }
 .recorder audio { height: 40px; max-width: 100%; }
 .btn.recording { background: #e03131; border-color: #e03131; color: #fff; }
 .flash .note .jp { font-size: inherit; }
+
+/* Goal and daily drill */
+.drill-card { border: 2px solid var(--accent-soft); }
+.goalbar { position: relative; height: 12px; border-radius: 999px; background: var(--surface-2); margin: 10px 0 6px; overflow: visible; }
+.goalbar .fill { height: 100%; border-radius: 999px; background: var(--accent); min-width: 4px; transition: width .4s; }
+.goalbar .pace { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--text); opacity: .45; border-radius: 1px; }
+.week { display: flex; gap: 6px; align-items: center; margin-top: 12px; }
+.week span:not(.muted), .cal span { width: 18px; height: 18px; border-radius: 5px; background: var(--surface-2); display: inline-block; }
+.week .muted { margin-left: auto; }
+.week .on, .cal .on { background: var(--ok); }
+.week .today, .cal .today { outline: 2px solid var(--accent); outline-offset: 1px; }
+.cal { display: grid; grid-template-columns: repeat(7, 22px); gap: 6px; margin-top: 10px; justify-content: start; }
+.cal i { font-style: normal; font-size: .7rem; color: var(--muted); text-align: center; }
+.cal span { width: 22px; height: 22px; }
+.opts { display: grid; gap: 8px; }
+.opts.row { grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); }
+.opt { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border: 1.5px solid var(--line); border-radius: var(--radius); background: var(--surface); cursor: pointer; }
+.opt.on { border-color: var(--accent); background: var(--accent-soft); }
+.opt input { margin-top: 3px; accent-color: var(--accent); }
+.opt span { display: flex; flex-direction: column; gap: 2px; }
